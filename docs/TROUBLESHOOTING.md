@@ -100,7 +100,8 @@ relationships. The valid artifact is `generated/design.yml`.
 ```sh
 python3 validation/tools/verify.py generated/design.yml   # expect 28 checks, 0 failed
 python3 validation/tools/gate1.py generated/design.yml /tmp/g1out   # expect GATE 1: PASS
+python3 validation/tools/simulate.py generated/design.yml # expect 17/17 checks passed
 bash tests/run_all.sh                                     # expect ALL TESTS PASSED
 ```
 
-`md5 7338b027b37efca726513372bd485945` — 66 components, 113 relationships.
+`md5 865a7fef956577b59d8a38c99004d906` — 66 components, 113 relationships (v1.2.0).

@@ -5,6 +5,51 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-25
+
+Functional wiring, offline simulation and visualization release.
+
+### Added
+
+- `validation/tools/simulate.py` — 17 offline checks over namespace scope, Service
+  selectors/target ports, StatefulSet service references, PVC mounts, Secret/ConfigMap/
+  ServiceAccount references, RBAC, PDBs, PriorityClass, quota/limits, admission-policy
+  scope, Ingress/ServiceMonitor targets, annotation graph coverage and a NetworkPolicy
+  allow/deny matrix.
+- `validation/tools/visualize.py` — deterministic SVG architecture map rendered to
+  `docs/images/architecture.svg` and embedded in the README and `docs/DESIGN.md`.
+- Tests `tests/test_simulate.py` and `tests/test_visualize.py`, wired into
+  `tests/run_all.sh` and the CI artifact-integrity job.
+- `validation/GATE10-REPORT.md` — live Meshery + kind re-verification of v1.2.0.
+- ADR-017 documenting functional wiring, state-scoped NetworkPolicy and enforcing label
+  admission.
+
+### Changed
+
+- Wired the 40 native components into a functioning stack: Service selectors and
+  container ports, StatefulSet service names/PVC mounts/Secret-backed env/password
+  args, ServiceAccount and PriorityClass assignment, RBAC rules and RoleBinding
+  subjects, PDB selectors + `minAvailable`, ResourceQuota/LimitRange values,
+  ConfigMap/Secret data, Ingress backend, ServiceMonitor selector/port, Prometheus
+  retention and Alertmanager replicas.
+- NetworkPolicies now carry real rules and are explicitly scoped to `ns-ai-state`
+  (still catalog-faithful `metadata.isNamespaced: false`).
+- `vap-required-labels` now enforces the `app.kubernetes.io/part-of=ai-native-platform`
+  label on Deployment/StatefulSet writes; `vapb-ai-runtime` narrows the binding to
+  `runtime`/`state` via `matchResources.namespaceSelector`.
+- Design artifact version bumped to `v1.2.0`.
+- Corrected `docs/DESIGN.md`: 4 models (removed stale Sumo Logic row).
+
+### Fixed
+
+- NetworkPolicies no longer land in `default`; both now land in `ns-ai-state`.
+- `sm-platform` now selects a labelled Service (`svc-meshery-control`) on its `http`
+  port at `/metrics` instead of an unlabelled selector/non-existent `metrics` port.
+- Prometheus and Alertmanager reconcile and run alongside the four workload pods.
+- PVCs bind (`pvc-redis` 1Gi, `pvc-postgres` 5Gi) and mount into their StatefulSets.
+- Admission enforcement verified live: unlabelled Deployment denied in governed
+  namespaces, allowed when labelled, control namespace exempt.
+
 ## [1.1.0] - 2026-10-19
 
 Second release. Everything that landed after `v1.0.0`: the stack now **runs** on a real cluster, the
@@ -23,8 +68,8 @@ repo is fully licensed and CI-gated, and a new `gateway-api` model has been cont
   (62 policy actions). See ADR-016.
 - Upstream contribution: a new **`gateway-api`** model with the Gateway API v1.6.3 components
   (`Gateway`, `GatewayClass`, `HTTPRoute`, `GRPCRoute`, `ReferenceGrant`, `BackendTLSPolicy`),
-  submitted as [meshery/meshery#22452](https://github.com/meshery/meshery/pull/22452). The design
-  can now use modern `Gateway`/`HTTPRoute` instead of the legacy `Ingress`.
+  submitted as [meshery/meshery#22452](https://github.com/meshery/meshery/pull/22452). Once merged,
+  designs can use modern `Gateway`/`HTTPRoute` instead of the legacy `Ingress`.
 
 ### Fixed
 
@@ -78,5 +123,6 @@ against a live Kubernetes cluster.
 - The Meshery Playground sandbox cannot deploy (shared read-only service account); deploy to your own
   cluster instead.
 
+[1.2.0]: https://github.com/dsk-dev-ai/meshery-designs/releases/tag/v1.2.0
 [1.1.0]: https://github.com/dsk-dev-ai/meshery-designs/releases/tag/v1.1.0
 [1.0.0]: https://github.com/dsk-dev-ai/meshery-designs/releases/tag/v1.0.0

@@ -471,3 +471,61 @@ capability addition, not a change to `generated/design.yml`.
 **Consequences.** Once merged upstream, designs can reference `Gateway`/`HTTPRoute` and the design
 can migrate off `Ingress`. Until then, the design keeps `Ingress` — this ADR adds an upstream
 capability, it does not change the shipped artifact.
+
+## ADR-017 — Functional wiring, state-scoped network policy, and enforcing label admission
+
+**Status:** Accepted · 2026-12-25 (v1.2.0)
+
+**Context.** v1.1.0 proved the design *applies* and its four main pods run, but many
+native components were still minimal skeletons: Services had no selectors, StatefulSets
+did not mount their PVCs or consume the state Secret, RBAC Roles had no rules or
+subjects, PDBs/ResourceQuota/LimitRange had no values, NetworkPolicies had empty specs
+and landed in `default` (the catalog marks NetworkPolicy `isNamespaced: false`), and the
+admission policy had `expression: "true"`. The design also did not demonstrate that the
+pieces compose into a working, defensible platform.
+
+**Decision.** Make the native layer functionally coherent without changing the frozen
+component inventory (66 components, 40 native, 113 relationships):
+
+- Wire Services → pod selectors and container ports; StatefulSets → their Service,
+  PVC, ServiceAccount, PriorityClass and Secret-backed env; Deployment → ServiceAccount,
+  PriorityClass and same-namespace Secrets; RBAC Roles → real rules, RoleBindings →
+  real ServiceAccount subjects; PDBs → selectors + `minAvailable`; ResourceQuota and
+  LimitRange → concrete bounds; PriorityClass → value and workload assignment.
+- Give NetworkPolicies real specs and set an explicit
+  `configuration.metadata.namespace: ns-ai-state` (through `NS_OVERRIDE` in `gen.py`).
+  Meshery's deploy path (`getNamespaceForComponent`) honours an explicit
+  `configuration.metadata.namespace` even when catalog metadata says otherwise, so the
+  two state-store policies land in `ns-ai-state` rather than `default`. The catalog
+  metadata is left untouched for fidelity.
+- Scope `vapb-ai-runtime` with
+  `spec.matchResources.namespaceSelector` on the `ai-native-platform/zone` namespace
+  label (`runtime`, `state`) and make `vap-required-labels` enforce
+  `app.kubernetes.io/part-of=ai-native-platform` on `apps/v1` Deployment/StatefulSet
+  writes. Namespaces and governed workloads carry the label; the control plane stays
+  exempt.
+- Label Services for `ServiceMonitor` selection (`svc-meshery-control`), point
+  `sm-platform` at the `http` port path `/metrics`, and add operator-accepted
+  `Prometheus` retention / `Alertmanager` replica values.
+- Add `validation/tools/simulate.py` (17 offline checks covering wiring, policy
+  evaluation and an allow/deny matrix) and `validation/tools/visualize.py` (deterministic
+  `docs/images/architecture.svg`).
+
+**Alternatives rejected.**
+- *Add four NetworkPolicies (two per namespace).* Rejected for v1.2.0: changes the
+  frozen inventory and relationship matrix; scoping the existing two to the state
+  namespace fixes the worst defect now. Extending coverage to control/observability is
+  recorded as a follow-up in the simulation warnings.
+- *Override catalog `metadata.isNamespaced` for NetworkPolicy.* Rejected: would break
+  the catalog-fidelity checks; an explicit namespace is honoured by the deploy path
+  while keeping `metadata.isNamespaced: false` as catalog provenance.
+- *Keep the VAP pass-through.* Rejected: an enforcing label rule is small, now
+  self-consistent, and was verified live (unlabelled deployments denied in governed
+  namespaces, exempt control namespace allowed).
+
+**Consequences.** All 40 components still apply cleanly (v1.2.0, Gate 10) and now the
+native layer is functional end to end: PVCs bind and attach, Services have endpoints,
+pods consume Secrets, and admission enforcement is real. NetworkPolicy data-plane
+enforcement still requires a policy-capable CNI (kindnet does not enforce policies).
+Placeholder credentials, sizing values and the restricted network-policy scope remain
+operator-overridable.

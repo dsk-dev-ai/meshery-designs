@@ -109,11 +109,12 @@ COMPONENTS = [
     ("rb-ai-state", K8S, "RoleBinding", _N,
      "Binds role-ai-state to sa-ai-state."),
     ("netpol-default-deny", K8S, "NetworkPolicy", _N,
-     "Deny-all ingress/egress baseline for the state and control namespaces. The two catalog firewall "
+     "Deny-all ingress/egress baseline for the state namespace (where the crown-jewel stores live). The two catalog firewall "
      "blueprints both target Pod, and this design declares no Pod components, so no edge is authored."),
     ("netpol-ai-allowlist", K8S, "NetworkPolicy", _N,
-     "Explicit east-west permissions: control plane to stores, collector to workloads, Prometheus to scrape "
-     "targets. Without allow-rules, default-deny leaves the platform uncommunicable."),
+     "Explicit east-west permissions for the state namespace: control-plane and observability ingress to "
+     "PostgreSQL/Redis, plus DNS egress to kube-dns. Without allow-rules, default-deny leaves the stores "
+     "unreachable."),
     ("trust-boundary", CORE, "GenericNode", _A,
      "Names the boundary between the untrusted MCP ingress zone and the trusted platform zone."),
     # ---- Group 7: policy (layer 7)
@@ -121,7 +122,8 @@ COMPONENTS = [
      "Admission policy requiring platform labels on workload resources. Evaluated in-process by the API "
      "server: no webhook, no operator, no external dependency."),
     ("vapb-ai-runtime", K8S, "ValidatingAdmissionPolicyBinding", _N,
-     "Binds vap-required-labels to the runtime and state namespaces, leaving the control plane exempt."),
+     "Binds vap-required-labels to the runtime and state namespaces, leaving the control plane exempt, and "
+     "denies workload creates/updates that lack the ai-native-platform part-of label."),
     ("quota-ai-runtime", K8S, "ResourceQuota", _N,
      "Caps total CPU, memory, and pod count in the runtime namespace, so a runaway agent loop cannot "
      "exhaust the cluster."),

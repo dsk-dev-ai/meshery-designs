@@ -45,6 +45,48 @@ COMPONENT_SCHEMA_VERSION = "components.meshery.io/v1beta2"
 RELATIONSHIP_SCHEMA_VERSION = "relationships.meshery.io/v1beta2"
 ZERO_UUID = "00000000-0000-0000-0000-000000000000"
 
+# The catalog marks NetworkPolicy `isNamespaced: false`, which would land both
+# network policies in `default` (where this design has no pods). The Meshery
+# deploy path honours an explicit `configuration.metadata.namespace` even when
+# the component definition says otherwise (getNamespaceForComponent in
+# server/models/pattern/patterns/k8s/k8s.go), so scope the stateful-data
+# protection to ns-ai-state without overriding the catalog metadata.
+NS_OVERRIDE = {
+    "netpol-default-deny": "ns-ai-state",
+    "netpol-ai-allowlist": "ns-ai-state",
+}
+
+# Labels written to component metadata. Namespace labels drive the
+# ValidatingAdmissionPolicyBinding's namespaceSelector and Service labels drive
+# the ServiceMonitor selector; workload labels satisfy the admission policy.
+COMPONENT_LABELS = {
+    "ns-ai-control": {
+        "app.kubernetes.io/part-of": "ai-native-platform",
+        "ai-native-platform/zone": "control",
+    },
+    "ns-ai-runtime": {
+        "app.kubernetes.io/part-of": "ai-native-platform",
+        "ai-native-platform/zone": "runtime",
+    },
+    "ns-ai-state": {
+        "app.kubernetes.io/part-of": "ai-native-platform",
+        "ai-native-platform/zone": "state",
+    },
+    "ns-ai-observability": {
+        "app.kubernetes.io/part-of": "ai-native-platform",
+        "ai-native-platform/zone": "observability",
+    },
+    "deploy-meshery-control": {"app.kubernetes.io/part-of": "ai-native-platform"},
+    "sts-redis": {"app.kubernetes.io/part-of": "ai-native-platform"},
+    "sts-postgres": {"app.kubernetes.io/part-of": "ai-native-platform"},
+    "otel-collector": {"app.kubernetes.io/part-of": "ai-native-platform"},
+    "svc-meshery-control": {"app.kubernetes.io/name": "meshery-control"},
+    "svc-redis": {"app.kubernetes.io/name": "redis"},
+    "svc-postgres": {"app.kubernetes.io/name": "postgres"},
+}
+
+DESIGN_VERSION = "v1.2.0"
+
 
 def load(rel_path):
     with open(os.path.join(MODELS_ROOT, rel_path)) as fh:
@@ -236,15 +278,15 @@ def styles_block(cat_styles, fidelity=None):
 
 
 def component_configuration(name):
-    """Return the resource configuration for a component.
+    """Return the functional Kubernetes configuration for a component.
 
-    This is the minimum the Kubernetes API server accepts, so the design
-    deploys end to end. Each workload uses the real, publicly pullable image
-    for its role (Meshery, the OpenTelemetry Collector, Redis, PostgreSQL), so
-    the platform deploys as a coherent set rather than a set of inert
-    placeholders. Sizing and policy values (ports, PVC storage, the
-    PrometheusRule expression) are the ones an operator overrides at deploy
-    time (ADR-015).
+    Every value here is a deployment-time default that makes the design a
+    working, internally consistent stack rather than a set of inert skeletons:
+    Services select their pods, StatefulSets mount their PVCs and consume the
+    state Secret, RBAC binds the workload identities, policies/quota/limits and
+    PodDisruptionBudgets have real selectors and values, and the admission
+    policy has a real (enforcing) label rule. Placeholder credentials and
+    sizing values remain operator-owned (ADR-015, ADR-017).
     """
     images = {
         "deploy-meshery-control": "meshery/meshery:stable-latest",
@@ -252,25 +294,69 @@ def component_configuration(name):
         "sts-redis": "redis:7.4-alpine",
         "sts-postgres": "postgres:16-alpine",
     }
+    pod_labels = {
+        "deploy-meshery-control": {
+            "app.kubernetes.io/name": "meshery-control",
+            "app.kubernetes.io/part-of": "ai-native-platform",
+        },
+        "otel-collector": {
+            "app.kubernetes.io/name": "otel-collector",
+            "app.kubernetes.io/part-of": "ai-native-platform",
+        },
+        "sts-redis": {
+            "app.kubernetes.io/name": "redis",
+            "app.kubernetes.io/part-of": "ai-native-platform",
+        },
+        "sts-postgres": {
+            "app.kubernetes.io/name": "postgres",
+            "app.kubernetes.io/part-of": "ai-native-platform",
+        },
+    }
+
     configs = {
         "deploy-meshery-control": {
             "spec": {
                 "selector": {
-                    "matchLabels": {
-                        "app.kubernetes.io/name": "meshery-control",
-                    },
+                    "matchLabels": {"app.kubernetes.io/name": "meshery-control"},
                 },
                 "template": {
-                    "metadata": {
-                        "labels": {
-                            "app.kubernetes.io/name": "meshery-control",
-                        },
-                    },
+                    "metadata": {"labels": dict(pod_labels["deploy-meshery-control"])},
                     "spec": {
+                        "serviceAccountName": "sa-ai-control",
+                        "priorityClassName": "pc-ai-critical",
                         "containers": [
                             {
                                 "name": "meshery-control",
                                 "image": images["deploy-meshery-control"],
+                                "ports": [
+                                    {
+                                        "name": "http",
+                                        "containerPort": 8080,
+                                        "protocol": "TCP",
+                                    },
+                                ],
+                                "volumeMounts": [
+                                    {
+                                        "name": "broker-endpoint",
+                                        "mountPath": "/etc/ai-platform/broker",
+                                        "readOnly": True,
+                                    },
+                                    {
+                                        "name": "registry-creds",
+                                        "mountPath": "/etc/ai-platform/registry",
+                                        "readOnly": True,
+                                    },
+                                ],
+                            },
+                        ],
+                        "volumes": [
+                            {
+                                "name": "broker-endpoint",
+                                "secret": {"secretName": "sec-broker-endpoint"},
+                            },
+                            {
+                                "name": "registry-creds",
+                                "secret": {"secretName": "sec-registry-creds"},
                             },
                         ],
                     },
@@ -280,21 +366,20 @@ def component_configuration(name):
         "otel-collector": {
             "spec": {
                 "selector": {
-                    "matchLabels": {
-                        "app.kubernetes.io/name": "otel-collector",
-                    },
+                    "matchLabels": {"app.kubernetes.io/name": "otel-collector"},
                 },
                 "template": {
-                    "metadata": {
-                        "labels": {
-                            "app.kubernetes.io/name": "otel-collector",
-                        },
-                    },
+                    "metadata": {"labels": dict(pod_labels["otel-collector"])},
                     "spec": {
                         "containers": [
                             {
                                 "name": "otel-collector",
                                 "image": images["otel-collector"],
+                                "ports": [
+                                    {"name": "otlp-grpc", "containerPort": 4317},
+                                    {"name": "otlp-http", "containerPort": 4318},
+                                    {"name": "metrics", "containerPort": 8888},
+                                ],
                             },
                         ],
                     },
@@ -303,23 +388,44 @@ def component_configuration(name):
         },
         "sts-redis": {
             "spec": {
-                "serviceName": "redis",
+                "serviceName": "svc-redis",
                 "selector": {
-                    "matchLabels": {
-                        "app.kubernetes.io/name": "redis",
-                    },
+                    "matchLabels": {"app.kubernetes.io/name": "redis"},
                 },
                 "template": {
-                    "metadata": {
-                        "labels": {
-                            "app.kubernetes.io/name": "redis",
-                        },
-                    },
+                    "metadata": {"labels": dict(pod_labels["sts-redis"])},
                     "spec": {
+                        "serviceAccountName": "sa-ai-state",
+                        "priorityClassName": "pc-ai-critical",
+                        "securityContext": {"fsGroup": 999},
                         "containers": [
                             {
                                 "name": "redis",
                                 "image": images["sts-redis"],
+                                "args": ["--requirepass", "$(REDIS_PASSWORD)"],
+                                "env": [
+                                    {
+                                        "name": "REDIS_PASSWORD",
+                                        "valueFrom": {
+                                            "secretKeyRef": {
+                                                "name": "sec-state-creds",
+                                                "key": "REDIS_PASSWORD",
+                                            },
+                                        },
+                                    },
+                                ],
+                                "ports": [
+                                    {"name": "redis", "containerPort": 6379},
+                                ],
+                                "volumeMounts": [
+                                    {"name": "data", "mountPath": "/data"},
+                                ],
+                            },
+                        ],
+                        "volumes": [
+                            {
+                                "name": "data",
+                                "persistentVolumeClaim": {"claimName": "pvc-redis"},
                             },
                         ],
                     },
@@ -328,26 +434,56 @@ def component_configuration(name):
         },
         "sts-postgres": {
             "spec": {
-                "serviceName": "postgres",
+                "serviceName": "svc-postgres",
                 "selector": {
-                    "matchLabels": {
-                        "app.kubernetes.io/name": "postgres",
-                    },
+                    "matchLabels": {"app.kubernetes.io/name": "postgres"},
                 },
                 "template": {
-                    "metadata": {
-                        "labels": {
-                            "app.kubernetes.io/name": "postgres",
-                        },
-                    },
+                    "metadata": {"labels": dict(pod_labels["sts-postgres"])},
                     "spec": {
+                        "serviceAccountName": "sa-ai-state",
+                        "priorityClassName": "pc-ai-critical",
+                        "securityContext": {"fsGroup": 70},
                         "containers": [
                             {
                                 "name": "postgres",
                                 "image": images["sts-postgres"],
                                 "env": [
-                                    {"name": "POSTGRES_PASSWORD", "value": "postgres"},
+                                    {
+                                        "name": "POSTGRES_USER",
+                                        "valueFrom": {
+                                            "secretKeyRef": {
+                                                "name": "sec-state-creds",
+                                                "key": "POSTGRES_USER",
+                                            },
+                                        },
+                                    },
+                                    {
+                                        "name": "POSTGRES_PASSWORD",
+                                        "valueFrom": {
+                                            "secretKeyRef": {
+                                                "name": "sec-state-creds",
+                                                "key": "POSTGRES_PASSWORD",
+                                            },
+                                        },
+                                    },
+                                    {"name": "POSTGRES_DB", "value": "ai_platform"},
                                 ],
+                                "ports": [
+                                    {"name": "postgres", "containerPort": 5432},
+                                ],
+                                "volumeMounts": [
+                                    {
+                                        "name": "data",
+                                        "mountPath": "/var/lib/postgresql/data",
+                                    },
+                                ],
+                            },
+                        ],
+                        "volumes": [
+                            {
+                                "name": "data",
+                                "persistentVolumeClaim": {"claimName": "pvc-postgres"},
                             },
                         ],
                     },
@@ -355,24 +491,96 @@ def component_configuration(name):
             },
         },
         "prometheus": {
-            "spec": {},
+            "spec": {"retention": "15d"},
         },
         "sm-platform": {
             "spec": {
+                "namespaceSelector": {
+                    "matchNames": ["ns-ai-control", "ns-ai-state"],
+                },
                 "selector": {
-                    "matchLabels": {
-                        "app.kubernetes.io/name": "meshery-control",
-                    },
+                    "matchLabels": {"app.kubernetes.io/name": "meshery-control"},
                 },
                 "endpoints": [
                     {
-                        "port": "metrics",
+                        "port": "http",
+                        "path": "/metrics",
+                        "interval": "30s",
                     },
                 ],
             },
         },
         "alertmanager": {
-            "spec": {},
+            "spec": {"replicas": 1},
+        },
+        "cm-agent-runtime": {
+            "data": {
+                "agent-runtime.yaml": (
+                    "timeouts:\n"
+                    "  request: 30s\n"
+                    "  tool: 10s\n"
+                    "concurrency:\n"
+                    "  max_agents: 8\n"
+                    "grounding:\n"
+                    "  require_registered_context: true\n"
+                ),
+            },
+        },
+        "cm-model-router": {
+            "data": {
+                "model-router.yaml": (
+                    "tiers:\n"
+                    "  - tier-cloud-managed\n"
+                    "  - tier-local-hosted\n"
+                    "  - tier-offline-cached\n"
+                    "fallback:\n"
+                    "  on_error: true\n"
+                    "  on_timeout: true\n"
+                    "limits:\n"
+                    "  cost_ceiling: 0.25\n"
+                    "  privacy: local_first\n"
+                ),
+            },
+        },
+        "sec-broker-endpoint": {
+            "stringData": {
+                "BROKER_URL": "nats://broker.ns-ai-control.svc.cluster.local:4222",
+                "BROKER_TOKEN": "change-me-broker-token",
+            },
+        },
+        "sec-registry-creds": {
+            "stringData": {
+                "REGISTRY_URL": "https://registry.ai-platform.local",
+                "REGISTRY_USERNAME": "ai-platform",
+                "REGISTRY_PASSWORD": "change-me-registry-password",
+            },
+        },
+        "sec-state-creds": {
+            "stringData": {
+                "POSTGRES_USER": "postgres",
+                "POSTGRES_PASSWORD": "postgres",
+                "REDIS_PASSWORD": "redis",
+            },
+        },
+        "sa-ai-control": {},
+        "sa-ai-state": {},
+        "role-ai-control": {
+            "rules": [
+                {
+                    "apiGroups": [""],
+                    "resources": ["configmaps", "secrets", "services", "pods"],
+                    "verbs": ["get", "list", "watch"],
+                },
+            ],
+        },
+        "role-ai-state": {
+            "rules": [
+                {
+                    "apiGroups": [""],
+                    "resources": ["secrets", "persistentvolumeclaims"],
+                    "verbs": ["get"],
+                },
+            ],
         },
         "rb-ai-control": {
             "roleRef": {
@@ -380,6 +588,13 @@ def component_configuration(name):
                 "kind": "Role",
                 "name": "role-ai-control",
             },
+            "subjects": [
+                {
+                    "kind": "ServiceAccount",
+                    "name": "sa-ai-control",
+                    "namespace": "ns-ai-control",
+                },
+            ],
         },
         "rb-ai-state": {
             "roleRef": {
@@ -387,17 +602,17 @@ def component_configuration(name):
                 "kind": "Role",
                 "name": "role-ai-state",
             },
-        },
-        "vapb-ai-runtime": {
-            "spec": {
-                "policyName": "vap-required-labels",
-                "validationActions": [
-                    "Deny",
-                ],
-            },
+            "subjects": [
+                {
+                    "kind": "ServiceAccount",
+                    "name": "sa-ai-state",
+                    "namespace": "ns-ai-state",
+                },
+            ],
         },
         "svc-meshery-control": {
             "spec": {
+                "selector": {"app.kubernetes.io/name": "meshery-control"},
                 "ports": [
                     {"name": "http", "port": 80, "targetPort": 8080},
                 ],
@@ -405,6 +620,7 @@ def component_configuration(name):
         },
         "svc-redis": {
             "spec": {
+                "selector": {"app.kubernetes.io/name": "redis"},
                 "ports": [
                     {"name": "redis", "port": 6379, "targetPort": 6379},
                 ],
@@ -412,6 +628,7 @@ def component_configuration(name):
         },
         "svc-postgres": {
             "spec": {
+                "selector": {"app.kubernetes.io/name": "postgres"},
                 "ports": [
                     {"name": "postgres", "port": 5432, "targetPort": 5432},
                 ],
@@ -426,7 +643,7 @@ def component_configuration(name):
         "pvc-postgres": {
             "spec": {
                 "accessModes": ["ReadWriteOnce"],
-                "resources": {"requests": {"storage": "1Gi"}},
+                "resources": {"requests": {"storage": "5Gi"}},
             },
         },
         "ingress-ai-platform": {
@@ -457,17 +674,148 @@ def component_configuration(name):
                 "matchConstraints": {
                     "resourceRules": [
                         {
-                            "apiGroups": ["*"],
-                            "apiVersions": ["*"],
+                            "apiGroups": ["apps"],
+                            "apiVersions": ["v1"],
                             "operations": ["CREATE", "UPDATE"],
-                            "resources": ["*"],
+                            "resources": ["deployments", "statefulsets"],
                         },
                     ],
                 },
                 "validations": [
-                    {"expression": "true"},
+                    {
+                        "expression": (
+                            "has(object.metadata.labels) && "
+                            "'app.kubernetes.io/part-of' in object.metadata.labels && "
+                            "object.metadata.labels['app.kubernetes.io/part-of'] == "
+                            "'ai-native-platform'"
+                        ),
+                        "message": (
+                            "Workloads in governed namespaces must carry "
+                            "app.kubernetes.io/part-of=ai-native-platform."
+                        ),
+                    },
                 ],
-                "failurePolicy": "Ignore",
+                "failurePolicy": "Fail",
+            },
+        },
+        "vapb-ai-runtime": {
+            "spec": {
+                "policyName": "vap-required-labels",
+                "validationActions": ["Deny"],
+                "matchResources": {
+                    "namespaceSelector": {
+                        "matchExpressions": [
+                            {
+                                "key": "ai-native-platform/zone",
+                                "operator": "In",
+                                "values": ["runtime", "state"],
+                            },
+                        ],
+                    },
+                },
+            },
+        },
+        "quota-ai-runtime": {
+            "spec": {
+                "hard": {
+                    "requests.cpu": "2",
+                    "requests.memory": "4Gi",
+                    "limits.cpu": "4",
+                    "limits.memory": "8Gi",
+                    "pods": "20",
+                },
+            },
+        },
+        "limits-ai-runtime": {
+            "spec": {
+                "limits": [
+                    {
+                        "type": "Container",
+                        "default": {"cpu": "500m", "memory": "512Mi"},
+                        "defaultRequest": {"cpu": "100m", "memory": "128Mi"},
+                    },
+                ],
+            },
+        },
+        "pdb-sts-redis": {
+            "spec": {
+                "minAvailable": 1,
+                "selector": {
+                    "matchLabels": {"app.kubernetes.io/name": "redis"},
+                },
+            },
+        },
+        "pdb-sts-postgres": {
+            "spec": {
+                "minAvailable": 1,
+                "selector": {
+                    "matchLabels": {"app.kubernetes.io/name": "postgres"},
+                },
+            },
+        },
+        "pc-ai-critical": {
+            "value": 1000000,
+            "globalDefault": False,
+            "preemptionPolicy": "PreemptLowerPriority",
+            "description": (
+                "Priority class for control-plane and state workloads, so they "
+                "win scheduling under contention."
+            ),
+        },
+        "netpol-default-deny": {
+            "spec": {
+                "podSelector": {},
+                "policyTypes": ["Ingress", "Egress"],
+            },
+        },
+        "netpol-ai-allowlist": {
+            "spec": {
+                "podSelector": {},
+                "policyTypes": ["Ingress", "Egress"],
+                "ingress": [
+                    {
+                        "from": [
+                            {
+                                "namespaceSelector": {
+                                    "matchLabels": {
+                                        "kubernetes.io/metadata.name": "ns-ai-control",
+                                    },
+                                },
+                            },
+                            {
+                                "namespaceSelector": {
+                                    "matchLabels": {
+                                        "kubernetes.io/metadata.name": "ns-ai-observability",
+                                    },
+                                },
+                            },
+                        ],
+                        "ports": [
+                            {"protocol": "TCP", "port": 5432},
+                            {"protocol": "TCP", "port": 6379},
+                        ],
+                    },
+                ],
+                "egress": [
+                    {
+                        "to": [
+                            {
+                                "namespaceSelector": {
+                                    "matchLabels": {
+                                        "kubernetes.io/metadata.name": "kube-system",
+                                    },
+                                },
+                                "podSelector": {
+                                    "matchLabels": {"k8s-app": "kube-dns"},
+                                },
+                            },
+                        ],
+                        "ports": [
+                            {"protocol": "UDP", "port": 53},
+                            {"protocol": "TCP", "port": 53},
+                        ],
+                    },
+                ],
             },
         },
         "promrule-platform-slo": {
@@ -562,9 +910,14 @@ def build_components():
             fidelity["displayname_normalised"] = \
                 fidelity.get("displayname_normalised", 0) + 1
 
-        config_meta = {"name": name, "labels": {}, "annotations": {}}
-        if name in ns_of:
-            config_meta["namespace"] = ns_of[name]
+        config_meta = {
+            "name": name,
+            "labels": dict(COMPONENT_LABELS.get(name, {})),
+            "annotations": {},
+        }
+        namespace = NS_OVERRIDE.get(name, ns_of.get(name))
+        if namespace:
+            config_meta["namespace"] = namespace
 
         comp = {
             "id": cid,
@@ -734,7 +1087,7 @@ def main():
         "id": str(DESIGN_ID),
         "name": "ai-native-platform",
         "schemaVersion": DESIGN_SCHEMA_VERSION,
-        "version": "v1.0.0",
+        "version": DESIGN_VERSION,
         "metadata": {"resolvedAliases": {}},
         "components": components,
         "relationships": relationships,

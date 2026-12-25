@@ -4,6 +4,8 @@
 
 The `ai-native-platform` design represents an AI-native platform topology modeled as a Meshery design.
 
+![Architecture overview](images/architecture.svg)
+
 The design is organized into four logical namespaces:
 
 - `ns-ai-control`
@@ -22,7 +24,7 @@ The design is organized into four logical namespaces:
 | Selector entries | 226 |
 | Patch entries | 166 |
 | Namespace mutator relationships | 31 |
-| Models | 5 |
+| Models | 4 |
 
 ## Models
 
@@ -32,7 +34,6 @@ The design references:
 - Meshery Core `0.7.2`
 - Meshery Operator `1.0.70`
 - kube-prometheus-stack `89.2.2`
-- Sumo Logic `4.18.0`
 
 ## Namespace Organization
 
@@ -116,6 +117,18 @@ These boundaries are documented with evidence and promotion paths in `spec/UNSUP
 Major technology and modeling choices, including the rejection of service meshes, database operators, HPA,
 Grafana, Gateway API, and fabricated AI workloads, are recorded in `spec/ARCHITECTURAL_DECISIONS.md`.
 
+
+## Functional Wiring
+
+The native layer is wired to work as a stack, not just apply: Services select pods and
+container ports, StatefulSets mount and bind their PVCs and consume Secret-backed env
+(PostgreSQL) or password args (Redis), workloads use the namespaced ServiceAccounts and
+the `pc-ai-critical` PriorityClass, Roles/RoleBindings carry real rules/subjects, PDBs
+have selectors and `minAvailable: 1`, the runtime namespace has quota and limit bounds,
+and the admission policy enforces the platform part-of label in runtime/state. Traces
+of the intended state flows are simulated offline with
+`python3 validation/tools/simulate.py generated/design.yml` (17 checks); live proof is
+in `validation/GATE10-REPORT.md`.
 
 ## Generated Artifact
 

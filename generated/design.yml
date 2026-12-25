@@ -5,7 +5,7 @@
 id: 2e01feac-75a1-5108-a272-396601942366
 name: ai-native-platform
 schemaVersion: designs.meshery.io/v1beta3
-version: v1.0.0
+version: v1.2.0
 metadata:
   resolvedAliases: {}
 components:
@@ -68,7 +68,9 @@ components:
   configuration:
     metadata:
       name: ns-ai-control
-      labels: {}
+      labels:
+        app.kubernetes.io/part-of: ai-native-platform
+        ai-native-platform/zone: control
       annotations: {}
   component:
     version: v1
@@ -145,7 +147,9 @@ components:
   configuration:
     metadata:
       name: ns-ai-runtime
-      labels: {}
+      labels:
+        app.kubernetes.io/part-of: ai-native-platform
+        ai-native-platform/zone: runtime
       annotations: {}
   component:
     version: v1
@@ -221,7 +225,9 @@ components:
   configuration:
     metadata:
       name: ns-ai-state
-      labels: {}
+      labels:
+        app.kubernetes.io/part-of: ai-native-platform
+        ai-native-platform/zone: state
       annotations: {}
   component:
     version: v1
@@ -297,7 +303,9 @@ components:
   configuration:
     metadata:
       name: ns-ai-observability
-      labels: {}
+      labels:
+        app.kubernetes.io/part-of: ai-native-platform
+        ai-native-platform/zone: observability
       annotations: {}
   component:
     version: v1
@@ -599,7 +607,8 @@ components:
   configuration:
     metadata:
       name: deploy-meshery-control
-      labels: {}
+      labels:
+        app.kubernetes.io/part-of: ai-native-platform
       annotations: {}
       namespace: ns-ai-control
     spec:
@@ -610,10 +619,31 @@ components:
         metadata:
           labels:
             app.kubernetes.io/name: meshery-control
+            app.kubernetes.io/part-of: ai-native-platform
         spec:
+          serviceAccountName: sa-ai-control
+          priorityClassName: pc-ai-critical
           containers:
           - name: meshery-control
             image: meshery/meshery:stable-latest
+            ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            volumeMounts:
+            - name: broker-endpoint
+              mountPath: /etc/ai-platform/broker
+              readOnly: true
+            - name: registry-creds
+              mountPath: /etc/ai-platform/registry
+              readOnly: true
+          volumes:
+          - name: broker-endpoint
+            secret:
+              secretName: sec-broker-endpoint
+          - name: registry-creds
+            secret:
+              secretName: sec-registry-creds
   component:
     version: apps/v1
     kind: Deployment
@@ -685,10 +715,13 @@ components:
   configuration:
     metadata:
       name: svc-meshery-control
-      labels: {}
+      labels:
+        app.kubernetes.io/name: meshery-control
       annotations: {}
       namespace: ns-ai-control
     spec:
+      selector:
+        app.kubernetes.io/name: meshery-control
       ports:
       - name: http
         port: 80
@@ -936,6 +969,9 @@ components:
       labels: {}
       annotations: {}
       namespace: ns-ai-runtime
+    data:
+      agent-runtime.yaml: "timeouts:\n  request: 30s\n  tool: 10s\nconcurrency:\n  max_agents: 8\ngrounding:\n\
+        \  require_registered_context: true\n"
   component:
     version: v1
     kind: ConfigMap
@@ -1008,6 +1044,9 @@ components:
       labels: {}
       annotations: {}
       namespace: ns-ai-runtime
+    data:
+      model-router.yaml: "tiers:\n  - tier-cloud-managed\n  - tier-local-hosted\n  - tier-offline-cached\n\
+        fallback:\n  on_error: true\n  on_timeout: true\nlimits:\n  cost_ceiling: 0.25\n  privacy: local_first\n"
   component:
     version: v1
     kind: ConfigMap
@@ -1079,6 +1118,9 @@ components:
       labels: {}
       annotations: {}
       namespace: ns-ai-control
+    stringData:
+      BROKER_URL: nats://broker.ns-ai-control.svc.cluster.local:4222
+      BROKER_TOKEN: change-me-broker-token
   component:
     version: v1
     kind: Secret
@@ -1153,6 +1195,10 @@ components:
       labels: {}
       annotations: {}
       namespace: ns-ai-control
+    stringData:
+      REGISTRY_URL: https://registry.ai-platform.local
+      REGISTRY_USERNAME: ai-platform
+      REGISTRY_PASSWORD: change-me-registry-password
   component:
     version: v1
     kind: Secret
@@ -1228,6 +1274,10 @@ components:
       labels: {}
       annotations: {}
       namespace: ns-ai-state
+    stringData:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      REDIS_PASSWORD: redis
   component:
     version: v1
     kind: Secret
@@ -1371,11 +1421,12 @@ components:
   configuration:
     metadata:
       name: sts-redis
-      labels: {}
+      labels:
+        app.kubernetes.io/part-of: ai-native-platform
       annotations: {}
       namespace: ns-ai-state
     spec:
-      serviceName: redis
+      serviceName: svc-redis
       selector:
         matchLabels:
           app.kubernetes.io/name: redis
@@ -1383,10 +1434,34 @@ components:
         metadata:
           labels:
             app.kubernetes.io/name: redis
+            app.kubernetes.io/part-of: ai-native-platform
         spec:
+          serviceAccountName: sa-ai-state
+          priorityClassName: pc-ai-critical
+          securityContext:
+            fsGroup: 999
           containers:
           - name: redis
             image: redis:7.4-alpine
+            args:
+            - --requirepass
+            - $(REDIS_PASSWORD)
+            env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: sec-state-creds
+                  key: REDIS_PASSWORD
+            ports:
+            - name: redis
+              containerPort: 6379
+            volumeMounts:
+            - name: data
+              mountPath: /data
+          volumes:
+          - name: data
+            persistentVolumeClaim:
+              claimName: pvc-redis
   component:
     version: apps/v1
     kind: StatefulSet
@@ -1458,10 +1533,13 @@ components:
   configuration:
     metadata:
       name: svc-redis
-      labels: {}
+      labels:
+        app.kubernetes.io/name: redis
       annotations: {}
       namespace: ns-ai-state
     spec:
+      selector:
+        app.kubernetes.io/name: redis
       ports:
       - name: redis
         port: 6379
@@ -1614,11 +1692,12 @@ components:
   configuration:
     metadata:
       name: sts-postgres
-      labels: {}
+      labels:
+        app.kubernetes.io/part-of: ai-native-platform
       annotations: {}
       namespace: ns-ai-state
     spec:
-      serviceName: postgres
+      serviceName: svc-postgres
       selector:
         matchLabels:
           app.kubernetes.io/name: postgres
@@ -1626,13 +1705,38 @@ components:
         metadata:
           labels:
             app.kubernetes.io/name: postgres
+            app.kubernetes.io/part-of: ai-native-platform
         spec:
+          serviceAccountName: sa-ai-state
+          priorityClassName: pc-ai-critical
+          securityContext:
+            fsGroup: 70
           containers:
           - name: postgres
             image: postgres:16-alpine
             env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: sec-state-creds
+                  key: POSTGRES_USER
             - name: POSTGRES_PASSWORD
-              value: postgres
+              valueFrom:
+                secretKeyRef:
+                  name: sec-state-creds
+                  key: POSTGRES_PASSWORD
+            - name: POSTGRES_DB
+              value: ai_platform
+            ports:
+            - name: postgres
+              containerPort: 5432
+            volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          volumes:
+          - name: data
+            persistentVolumeClaim:
+              claimName: pvc-postgres
   component:
     version: apps/v1
     kind: StatefulSet
@@ -1704,10 +1808,13 @@ components:
   configuration:
     metadata:
       name: svc-postgres
-      labels: {}
+      labels:
+        app.kubernetes.io/name: postgres
       annotations: {}
       namespace: ns-ai-state
     spec:
+      selector:
+        app.kubernetes.io/name: postgres
       ports:
       - name: postgres
         port: 5432
@@ -1790,7 +1897,7 @@ components:
       - ReadWriteOnce
       resources:
         requests:
-          storage: 1Gi
+          storage: 5Gi
   component:
     version: v1
     kind: PersistentVolumeClaim
@@ -1862,7 +1969,8 @@ components:
   configuration:
     metadata:
       name: otel-collector
-      labels: {}
+      labels:
+        app.kubernetes.io/part-of: ai-native-platform
       annotations: {}
       namespace: ns-ai-observability
     spec:
@@ -1873,10 +1981,18 @@ components:
         metadata:
           labels:
             app.kubernetes.io/name: otel-collector
+            app.kubernetes.io/part-of: ai-native-platform
         spec:
           containers:
           - name: otel-collector
             image: otel/opentelemetry-collector-contrib:0.111.0
+            ports:
+            - name: otlp-grpc
+              containerPort: 4317
+            - name: otlp-http
+              containerPort: 4318
+            - name: metrics
+              containerPort: 8888
   component:
     version: apps/v1
     kind: Deployment
@@ -1953,7 +2069,8 @@ components:
       labels: {}
       annotations: {}
       namespace: ns-ai-observability
-    spec: {}
+    spec:
+      retention: 15d
   component:
     version: monitoring.coreos.com/v1
     kind: Prometheus
@@ -2027,11 +2144,17 @@ components:
       annotations: {}
       namespace: ns-ai-observability
     spec:
+      namespaceSelector:
+        matchNames:
+        - ns-ai-control
+        - ns-ai-state
       selector:
         matchLabels:
           app.kubernetes.io/name: meshery-control
       endpoints:
-      - port: metrics
+      - port: http
+        path: /metrics
+        interval: 30s
   component:
     version: monitoring.coreos.com/v1
     kind: ServiceMonitor
@@ -2104,7 +2227,8 @@ components:
       labels: {}
       annotations: {}
       namespace: ns-ai-observability
-    spec: {}
+    spec:
+      replicas: 1
   component:
     version: monitoring.coreos.com/v1
     kind: Alertmanager
@@ -2334,6 +2458,18 @@ components:
       labels: {}
       annotations: {}
       namespace: ns-ai-control
+    rules:
+    - apiGroups:
+      - ''
+      resources:
+      - configmaps
+      - secrets
+      - services
+      - pods
+      verbs:
+      - get
+      - list
+      - watch
   component:
     version: rbac.authorization.k8s.io/v1
     kind: Role
@@ -2411,6 +2547,10 @@ components:
       apiGroup: rbac.authorization.k8s.io
       kind: Role
       name: role-ai-control
+    subjects:
+    - kind: ServiceAccount
+      name: sa-ai-control
+      namespace: ns-ai-control
   component:
     version: rbac.authorization.k8s.io/v1
     kind: RoleBinding
@@ -2555,6 +2695,14 @@ components:
       labels: {}
       annotations: {}
       namespace: ns-ai-state
+    rules:
+    - apiGroups:
+      - ''
+      resources:
+      - secrets
+      - persistentvolumeclaims
+      verbs:
+      - get
   component:
     version: rbac.authorization.k8s.io/v1
     kind: Role
@@ -2632,6 +2780,10 @@ components:
       apiGroup: rbac.authorization.k8s.io
       kind: Role
       name: role-ai-state
+    subjects:
+    - kind: ServiceAccount
+      name: sa-ai-state
+      namespace: ns-ai-state
   component:
     version: rbac.authorization.k8s.io/v1
     kind: RoleBinding
@@ -2649,8 +2801,9 @@ components:
   schemaVersion: components.meshery.io/v1beta2
   version: v1.0.0
   displayName: netpol-default-deny
-  description: Deny-all ingress/egress baseline for the state and control namespaces. The two catalog
-    firewall blueprints both target Pod, and this design declares no Pod components, so no edge is authored.
+  description: Deny-all ingress/egress baseline for the state namespace (where the crown-jewel stores
+    live). The two catalog firewall blueprints both target Pod, and this design declares no Pod components,
+    so no edge is authored.
   format: JSON
   status: enabled
   model:
@@ -2705,6 +2858,12 @@ components:
       name: netpol-default-deny
       labels: {}
       annotations: {}
+      namespace: ns-ai-state
+    spec:
+      podSelector: {}
+      policyTypes:
+      - Ingress
+      - Egress
   component:
     version: networking.k8s.io/v1
     kind: NetworkPolicy
@@ -2720,8 +2879,9 @@ components:
   schemaVersion: components.meshery.io/v1beta2
   version: v1.0.0
   displayName: netpol-ai-allowlist
-  description: 'Explicit east-west permissions: control plane to stores, collector to workloads, Prometheus
-    to scrape targets. Without allow-rules, default-deny leaves the platform uncommunicable.'
+  description: 'Explicit east-west permissions for the state namespace: control-plane and observability
+    ingress to PostgreSQL/Redis, plus DNS egress to kube-dns. Without allow-rules, default-deny leaves
+    the stores unreachable.'
   format: JSON
   status: enabled
   model:
@@ -2776,6 +2936,38 @@ components:
       name: netpol-ai-allowlist
       labels: {}
       annotations: {}
+      namespace: ns-ai-state
+    spec:
+      podSelector: {}
+      policyTypes:
+      - Ingress
+      - Egress
+      ingress:
+      - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ns-ai-control
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ns-ai-observability
+        ports:
+        - protocol: TCP
+          port: 5432
+        - protocol: TCP
+          port: 6379
+      egress:
+      - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+        ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
   component:
     version: networking.k8s.io/v1
     kind: NetworkPolicy
@@ -2936,17 +3128,20 @@ components:
       matchConstraints:
         resourceRules:
         - apiGroups:
-          - '*'
+          - apps
           apiVersions:
-          - '*'
+          - v1
           operations:
           - CREATE
           - UPDATE
           resources:
-          - '*'
+          - deployments
+          - statefulsets
       validations:
-      - expression: 'true'
-      failurePolicy: Ignore
+      - expression: has(object.metadata.labels) && 'app.kubernetes.io/part-of' in object.metadata.labels
+          && object.metadata.labels['app.kubernetes.io/part-of'] == 'ai-native-platform'
+        message: Workloads in governed namespaces must carry app.kubernetes.io/part-of=ai-native-platform.
+      failurePolicy: Fail
   component:
     version: admissionregistration.k8s.io/v1
     kind: ValidatingAdmissionPolicy
@@ -2981,7 +3176,7 @@ components:
   version: v1.0.0
   displayName: vapb-ai-runtime
   description: Binds vap-required-labels to the runtime and state namespaces, leaving the control plane
-    exempt.
+    exempt, and denies workload creates/updates that lack the ai-native-platform part-of label.
   format: JSON
   status: enabled
   model:
@@ -3040,6 +3235,14 @@ components:
       policyName: vap-required-labels
       validationActions:
       - Deny
+      matchResources:
+        namespaceSelector:
+          matchExpressions:
+          - key: ai-native-platform/zone
+            operator: In
+            values:
+            - runtime
+            - state
   component:
     version: admissionregistration.k8s.io/v1
     kind: ValidatingAdmissionPolicyBinding
@@ -3112,6 +3315,13 @@ components:
       labels: {}
       annotations: {}
       namespace: ns-ai-runtime
+    spec:
+      hard:
+        requests.cpu: '2'
+        requests.memory: 4Gi
+        limits.cpu: '4'
+        limits.memory: 8Gi
+        pods: '20'
   component:
     version: v1
     kind: ResourceQuota
@@ -3184,6 +3394,15 @@ components:
       labels: {}
       annotations: {}
       namespace: ns-ai-runtime
+    spec:
+      limits:
+      - type: Container
+        default:
+          cpu: 500m
+          memory: 512Mi
+        defaultRequest:
+          cpu: 100m
+          memory: 128Mi
   component:
     version: v1
     kind: LimitRange
@@ -3426,6 +3645,11 @@ components:
       labels: {}
       annotations: {}
       namespace: ns-ai-state
+    spec:
+      minAvailable: 1
+      selector:
+        matchLabels:
+          app.kubernetes.io/name: redis
   component:
     version: policy/v1
     kind: PodDisruptionBudget
@@ -3497,6 +3721,11 @@ components:
       labels: {}
       annotations: {}
       namespace: ns-ai-state
+    spec:
+      minAvailable: 1
+      selector:
+        matchLabels:
+          app.kubernetes.io/name: postgres
   component:
     version: policy/v1
     kind: PodDisruptionBudget
@@ -3568,6 +3797,10 @@ components:
       name: pc-ai-critical
       labels: {}
       annotations: {}
+    value: 1000000
+    globalDefault: false
+    preemptionPolicy: PreemptLowerPriority
+    description: Priority class for control-plane and state workloads, so they win scheduling under contention.
   component:
     version: scheduling.k8s.io/v1
     kind: PriorityClass

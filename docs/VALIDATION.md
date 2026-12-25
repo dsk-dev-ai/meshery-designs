@@ -41,6 +41,45 @@ Meshery intentionally dehydrates parts of a pattern before persistence and hydra
 
 This explains several strict schema findings that do not represent loss of the authored structural design.
 
+## Offline Deployment Simulation (`simulate.py`)
+
+**PASS — 17/17 checks**
+
+`validation/tools/simulate.py` parses the generated artifact and simulates the deployment
+and security model without a cluster:
+
+- namespace scope for all 40 native components;
+- Service selectors, target ports and in-namespace endpoints;
+- StatefulSet service references/self-selection, PVC mounts and storage requests;
+- ServiceAccount/ConfigMap/Secret/key references;
+- RBAC rules, RoleRefs and ServiceAccount subjects;
+- PDB selectors/budgets, PriorityClass value and assignment;
+- ResourceQuota/LimitRange values;
+- ValidatingAdmissionPolicy label rule and `matchResources.namespaceSelector` scope;
+- Ingress backends and ServiceMonitor selector/port;
+- NetworkPolicy allow/deny matrix (control/observability → state stores allowed,
+  other namespaces denied, state → DNS allowed, state → control denied);
+- relationship-graph participation (free-standing Comment notes excluded).
+
+Run with `python3 validation/tools/simulate.py generated/design.yml` (add `--json` for
+machine-readable output).
+
+## Visualization (`visualize.py`)
+
+`validation/tools/visualize.py` deterministically renders `generated/design.yml` to
+`docs/images/architecture.svg` (no timestamps or random IDs). `tests/test_visualize.py`
+asserts the committed SVG is current.
+
+## Gate 10 — Live Re-Verification (v1.2.0)
+
+Applied the v1.2.0 artifact to the `kind` cluster through Meshery v1.0.71: **40/40**
+components applied, all pods Ready (Meshery control, Redis, PostgreSQL, OTel Collector,
+Prometheus, Alertmanager), PVCs Bound, NetworkPolicies in `ns-ai-state`, and live
+admission checks confirming the label policy allows labelled/control-exempt workloads and
+denies unlabelled workloads in governed namespaces.
+
+Report: `validation/GATE10-REPORT.md`.
+
 ## Gate 8 — Live Meshery Verification
 
 Gate 8 was executed against a locally running Meshery server.
@@ -70,7 +109,8 @@ It does **not** claim:
 - production runtime behavior
 - production observability behavior
 
-Full Kubernetes cluster deployment is covered separately by Gate 9.
+Full Kubernetes cluster deployment is covered separately by Gate 9 (v1.1.0) and Gate 10
+(v1.2.0).
 
 ## Gate 9 — Live Kubernetes Cluster Deploy
 
@@ -84,9 +124,10 @@ Verified:
 - designed namespaces for every namespaced resource
 - cluster-scoped resources remain cluster-scoped
 
-Report:
+Reports:
 
-`validation/GATE9-REPORT.md`
+- `validation/GATE9-REPORT.md` — v1.1.0 first live deploy
+- `validation/GATE10-REPORT.md` — v1.2.0 functional wiring re-verification
 
 ### Gate 9 Scope
 

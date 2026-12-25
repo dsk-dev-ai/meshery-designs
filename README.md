@@ -11,7 +11,8 @@ A research-grade, deterministic Meshery design that models an **AI-native platfo
 - **Proven deployment:** 40/40 components apply with zero failures on a real `kind` cluster. All four workload pods (`meshery-control`, `otel-collector`, `sts-redis`, `sts-postgres`) reach `1/1`.
 - **Deterministic by construction:** regenerating from `spec_data.py` + `gen.py` yields a byte-identical `generated/design.yml`.
 - **Reproducible validation:** 28 structural checks + strict Draft-07 schema gate pass; CI re-fetches pinned Meshery models/schemas and re-verifies byte-identity.
-- **Production-minded:** real, publicly pullable workload images; minimal, admission-valid configuration. See [ADR-015](spec/ARCHITECTURAL_DECISIONS.md#adr-015--admission-valid-configuration-with-real-workload-images).
+- **Functionally wired:** Services select pods and ports, StatefulSets mount and bind PVCs and consume Secrets, RBAC binds identities with real rules, PDBs/quota/limits/admission policy are enforced, and NetworkPolicies are scoped to `ns-ai-state`. The stack runs, not just applies. See [ADR-015](spec/ARCHITECTURAL_DECISIONS.md#adr-015--admission-valid-configuration-with-real-workload-images) and [ADR-017](spec/ARCHITECTURAL_DECISIONS.md#adr-017--functional-wiring-state-scoped-network-policy-and-enforcing-label-admission).
+- **Simulated and visualised:** 17 offline checks cover wiring, policy evaluation and NetworkPolicy allow/deny flows; `generated/design.yml` renders to a deterministic SVG architecture map. See [Simulation and Visualization](#simulation-and-visualization).
 - **Upstream contribution:** a new **`gateway-api`** model (Gateway API v1.6.3) was contributed to Meshery ([meshery/meshery#22452](https://github.com/meshery/meshery/pull/22452)). See [ADR-016](spec/ARCHITECTURAL_DECISIONS.md#adr-016--contribute-a-gateway-api-model-upstream).
 
 ## Design at a Glance
@@ -24,6 +25,9 @@ A research-grade, deterministic Meshery design that models an **AI-native platfo
 | **Namespace mutators** | 31 | hierarchical `ns_of` edges |
 | **Models referenced** | 4 | `kubernetes`, `meshery-core`, `meshery-operator`, `kube-prometheus-stack` |
 | **Namespaces** | 4 | `ns-ai-control`, `ns-ai-runtime`, `ns-ai-state`, `ns-ai-observability` |
+| **Simulation checks** | 17 | wiring, policy, admission, NetworkPolicy flows |
+
+![Architecture overview](docs/images/architecture.svg)
 
 The 40 native components (annotations describing intent omitted):
 
@@ -106,10 +110,12 @@ export MESHER_MODELS_ROOT=/home/dsk/opensource_new_programs/meshery/models
 export MESHER_SCHEMAS=/home/dsk/go/pkg/mod/github.com/meshery/schemas@v1.3.37/schemas/constructs
 python3 validation/tools/verify.py generated/design.yml
 python3 validation/tools/gate1.py  generated/design.yml /tmp/gate1
+python3 validation/tools/simulate.py generated/design.yml   # 17 wiring/policy checks
+python3 validation/tools/visualize.py generated/design.yml  # deterministic SVG (docs/images/architecture.svg)
 bash tests/run_all.sh
 ```
 
-All three must be green.
+All checks must be green.
 
 ### 4. Deploy to a live cluster (proven)
 
@@ -117,16 +123,36 @@ All three must be green.
 bash deploy.sh
 ```
 
-`deploy.sh` regenerates, runs offline gates, deploys via a local Meshery server, and asserts **40/40** components apply with zero failures. On success, it prints the applied inventory. All workload pods reach `1/1`. See [GATE9-REPORT.md](validation/GATE9-REPORT.md).
+`deploy.sh` regenerates, runs offline gates, deploys via a local Meshery server, and asserts **40/40** components apply with zero failures. On success, it prints the applied inventory. All workload pods reach `1/1` (Prometheus and Alertmanager `2/2`), PVCs bind, and the admission policy denies unlabelled workloads in governed namespaces. See [GATE10-REPORT.md](validation/GATE10-REPORT.md) for the v1.2.0 live run and [GATE9-REPORT.md](validation/GATE9-REPORT.md) for the v1.1.0 history.
+
+## Simulation and Visualization
+
+The offline simulator parses `generated/design.yml` and validates the deployment and security model without a cluster:
+
+```bash
+python3 validation/tools/simulate.py generated/design.yml
+python3 validation/tools/simulate.py generated/design.yml --json
+```
+
+It checks namespace scope, Service selectors and target ports, StatefulSet service references, PVC mounts, Secret/ServiceAccount references, RBAC, PDBs, PriorityClass, quota/limits, admission-policy scope, Ingress and ServiceMonitor targets, and a NetworkPolicy allow/deny matrix (control/observability → state stores allowed; other namespaces denied; state → DNS allowed; state → control denied).
+
+The visualizer renders the component map deterministically (no timestamps or random IDs):
+
+```bash
+python3 validation/tools/visualize.py generated/design.yml   # writes docs/images/architecture.svg
+python3 tests/test_visualize.py                               # asserts the committed SVG is current
+```
+
+The generated diagram is embedded above and in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Repository Layout
 
 ```text
 generated/     Generated Meshery design artifact (do not edit by hand)
 spec/          Architectural decisions, components, and spec data
-validation/    Gates, tooling (gen.py, verify.py, gate1.py), reports
+validation/    Gates, tooling (gen.py, verify.py, gate1.py, simulate.py, visualize.py), reports
 docs/          User-facing docs: QUICKSTART, ARCHITECTURE, VALIDATION, TROUBLESHOOTING, PLAYING_WITH_MESHERY
-tests/         Reproducibility harness
+tests/         Reproducibility, simulation and visualization harness
 reports/       Research/reconnaissance material
 deploy.sh      End-to-end deploy + verification script
 ```
@@ -138,15 +164,16 @@ deploy.sh      End-to-end deploy + verification script
 - [Validation](docs/VALIDATION.md) — all gates explained
 - [Quickstart](docs/QUICKSTART.md) — step-by-step usage
 - [Playing with Meshery](docs/PLAYING_WITH_MESHERY.md) — live server exercise + policy evaluation evidence
+- [Gate 10](validation/GATE10-REPORT.md) — v1.2.0 functional wiring + live re-verification
 - [TROUBLESHOOTING](docs/TROUBLESHOOTING.md) — common issues
-- [Architectural Decisions](spec/ARCHITECTURAL_DECISIONS.md) — ADR-001 through ADR-016
+- [Architectural Decisions](spec/ARCHITECTURAL_DECISIONS.md) — ADR-001 through ADR-017
 
 ## CI, Artifacts, and Versioning
 
-- **CI:** `.github/workflows/ci.yml` runs an **artifact-integrity** job (no external deps) and a **reproduce-from-pinned-catalog** job (rebuilds from pinned models/schemas and asserts byte-identity). All jobs must pass.
-- **Determinism:** `generated/design.yml` md5 is stable. Any PR that changes it must include the regenerated output from the same spec.
-- **Releases:** [Releases](https://github.com/dsk-dev-ai/meshery-designs/releases) include `generated/design.yml` as an asset. Current: **v1.1.0** ([release notes](https://github.com/dsk-dev-ai/meshery-designs/releases/tag/v1.1.0)).
-- **Upstream:** Gateway API model contributed to [meshery/meshery#22452](https://github.com/meshery/meshery/pull/22452) (open as of v1.1.0).
+- **CI:** `.github/workflows/ci.yml` runs an **artifact-integrity** job (structural checks, simulation, visualization freshness) and a **reproduce-from-pinned-catalog** job (rebuilds from pinned models/schemas and asserts byte-identity). All jobs must pass.
+- **Determinism:** `generated/design.yml` md5 is stable. Any PR that changes it must include the regenerated output from the same spec; the architecture SVG is regenerated from the same artifact and checked by test.
+- **Releases:** [Releases](https://github.com/dsk-dev-ai/meshery-designs/releases) include `generated/design.yml` as an asset. Current design version: **v1.2.0** (see [CHANGELOG](CHANGELOG.md)).
+- **Upstream:** Gateway API model contributed to [meshery/meshery#22452](https://github.com/meshery/meshery/pull/22452).
 
 ## Contributing
 

@@ -25,10 +25,12 @@ The generator is deterministic: the same inputs produce a byte-identical file.
 ```bash
 python3 validation/tools/verify.py generated/design.yml   # structural checks
 python3 validation/tools/gate1.py  generated/design.yml /tmp/gate1   # strict schema
+python3 validation/tools/simulate.py generated/design.yml # 17 wiring/security checks
+python3 validation/tools/visualize.py generated/design.yml # refresh docs/images/architecture.svg
 bash tests/run_all.sh                                      # full harness
 ```
 
-All three must be green.
+All checks must be green.
 
 ## 3. Deploy to a live cluster
 
@@ -63,4 +65,5 @@ kubectl -n ns-ai-state get sts,pvc,svc
 kubectl -n ns-ai-observability get prometheus,alertmanager,servicemonitor
 ```
 
-The full deploy evidence is recorded in `validation/GATE9-REPORT.md`.
+Live deploy evidence is recorded in `validation/GATE10-REPORT.md` (v1.2.0) and
+`validation/GATE9-REPORT.md` (v1.1.0).

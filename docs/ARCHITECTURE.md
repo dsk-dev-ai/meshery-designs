@@ -29,7 +29,7 @@ The design is split into two kinds of component, and the split is the whole poin
 
 | Class | Meaning | `metadata.isAnnotation` | Deployable |
 |---|---|---|---|
-| **Native** | A capability that exists as a real Meshery model component, backed by a real upstream API or CRD | `false` | Yes — all 40 apply to a live cluster with admission-valid placeholder values (ADR-015, `validation/GATE9-REPORT.md`) |
+| **Native** | A capability that exists as a real Meshery model component, backed by a real upstream API or CRD | `false` | Yes — all 40 apply to a live cluster and the wired stack runs (ADR-015, ADR-017, `validation/GATE10-REPORT.md`) |
 | **Annotation** | An architectural concept that has no native model, expressed with `meshery-core` | `true` | No — descriptive only |
 
 Every annotation in this design states an architectural intent that a human or a future implementation will
@@ -91,7 +91,7 @@ mcp-access-gateway → agent-runtime → model-router → tier-cloud-managed
   enforced by Kubernetes; it is a specification for an implementation that does not yet exist.
 
 The only real enforcement in the entire design is `vap-required-labels` + `vapb-ai-runtime`, which requires
-labelled workloads. See ADR-006.
+labelled workloads in the governed namespaces. See ADR-006 and ADR-017.
 
 ---
 
@@ -119,7 +119,7 @@ which the registry does not ship — so the collector is modelled as a plain, ve
 
 ```
 workloads → otel-collector → prometheus
-                              ↑ via sm-platform (selects svc-meshery-control, svc-redis, svc-postgres)
+                              ↑ via sm-platform (selects svc-meshery-control, port http /metrics)
                               → alertmanager
                               ← promrule-platform-slo (degradation SLOs)
 ```
@@ -137,14 +137,18 @@ Grafana is deliberately absent. See `UNSUPPORTED_CONCEPTS.md` §5 and ADR-007.
 
 Three real mechanisms, no policy operator:
 
-1. **Network segmentation** — `netpol-default-deny` (deny-all baseline per namespace) and
-   `netpol-ai-allowlist` (explicit east-west permissions). Both are native `kubernetes` components. No Gatekeeper,
-   no Cilium, no Calico. See ADR-005.
+1. **Network segmentation** — `netpol-default-deny` (deny-all baseline) and `netpol-ai-allowlist` (allow
+   control/observability ingress to state stores and DNS egress), both explicitly namespaced to `ns-ai-state`
+   (the catalog marks NetworkPolicy cluster-scoped, so the generator sets `configuration.metadata.namespace`).
+   Both are native `kubernetes` components; no Gatekeeper, no Cilium, no Calico. See ADR-005 and ADR-017; other
+   namespaces remain a documented follow-up.
 2. **Workload identity** — `sa-ai-control` and `sa-ai-state` with least-privilege `Role`s bound via
    `RoleBinding`. Both pairings have real blueprints (`Role → ServiceAccount` via
    `edge/binding/permission`; `RoleBinding → Role` via `edge/non-binding/reference`).
 3. **Admission control** — `vap-required-labels` with `vapb-ai-runtime`, using Kubernetes' native
-   `ValidatingAdmissionPolicy` (GA, no webhook, no operator). Real blueprints exist in both directions.
+   `ValidatingAdmissionPolicy` (GA, no webhook, no operator). The policy enforces
+   `app.kubernetes.io/part-of=ai-native-platform` on Deployment/StatefulSet writes; the binding scopes it to
+   `runtime` and `state` via `spec.matchResources.namespaceSelector`. Real blueprints exist in both directions.
 
 `trust-boundary` is an annotation that names where the untrusted zone (MCP ingress) meets the trusted zone. It
 documents intent; `netpol-ai-allowlist` and the admission policy are what actually enforce.

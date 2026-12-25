@@ -26,6 +26,8 @@ jobs:
           python3 tests/test_counts.py
           python3 tests/test_pdb_coverage.py
           python3 tests/test_spec_data.py
+          python3 tests/test_simulate.py
+          python3 tests/test_visualize.py
       - name: All four namespaces are present
         run: |
           set -euo pipefail

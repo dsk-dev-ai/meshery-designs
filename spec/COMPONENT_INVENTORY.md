@@ -405,10 +405,11 @@ Model versions used:
 ### `netpol-default-deny`
 - **Model:** `kubernetes` v1.37.1 · **Kind:** `NetworkPolicy` (`networking.k8s.io/v1`)
 - **Class:** Native
-- **Purpose:** Deny-all ingress/egress baseline for the state and control namespaces.
+- **Purpose:** Deny-all ingress/egress baseline for the state namespace (where the crown-jewel stores live).
 - **Why it exists:** Layer 11 requires a security boundary. A default-deny baseline is the only posture from which
   allow-rules mean anything. Native `NetworkPolicy` achieves this with no CNI operator.
-- **Dependencies:** `ns-ai-state`, `ns-ai-control`
+- **Dependencies:** `ns-ai-state` (explicit `configuration.metadata.namespace`; catalog metadata still marks
+  NetworkPolicy `isNamespaced: false`, so the generator sets the namespace explicitly).
 - **Expected relationships:** containment under `sec-L11-security`; the two available blueprints
   (`edge/binding/firewall-dynit.json`, `edge/binding/firewall-kllzw.json`) both target `Pod`, and this design
   declares no `Pod` components, so **no `edge` is authored** — see `RELATIONSHIP_MATRIX.md` §6.1
@@ -416,11 +417,12 @@ Model versions used:
 ### `netpol-ai-allowlist`
 - **Model:** `kubernetes` v1.37.1 · **Kind:** `NetworkPolicy` (`networking.k8s.io/v1`)
 - **Class:** Native
-- **Purpose:** Explicit east-west permissions: control plane → stores, collector → workloads, Prometheus →
-  scrape targets.
-- **Why it exists:** Default-deny without allow-rules makes the platform uncommunicable. This is the other half
+- **Purpose:** Explicit east-west permissions for the state namespace: control-plane and observability ingress
+  to PostgreSQL (5432) / Redis (6379), plus DNS egress to `kube-dns` (53). Other namespaces (control, runtime,
+  observability) are a documented follow-up.
+- **Why it exists:** Default-deny without allow-rules makes the stores unreachable. This is the other half
   of a complete network posture.
-- **Dependencies:** `ns-ai-state`, `ns-ai-observability`
+- **Dependencies:** `ns-ai-state` (explicit `configuration.metadata.namespace`).
 - **Expected relationships:** containment under `sec-L11-security`; no `edge` — see above
 
 ### `trust-boundary`
@@ -453,9 +455,11 @@ Model versions used:
 ### `vapb-ai-runtime`
 - **Model:** `kubernetes` v1.37.1 · **Kind:** `ValidatingAdmissionPolicyBinding` (same API group)
 - **Class:** Native
-- **Purpose:** Binds `vap-required-labels` to the runtime and state namespaces.
+- **Purpose:** Binds `vap-required-labels` to the runtime and state namespaces and denies Deployment/StatefulSet
+  writes that lack `app.kubernetes.io/part-of=ai-native-platform`.
 - **Why it exists:** A policy without a binding is inert. This is the component that makes the policy real, and
-  scoping it by namespace means the control plane is not subject to runtime labelling rules.
+  scoping it with `spec.matchResources.namespaceSelector` on the `ai-native-platform/zone` namespace label
+  means the control plane is not subject to runtime labelling rules.
 - **Dependencies:** `vap-required-labels`, `ns-ai-runtime`, `ns-ai-state`
 - **Expected relationships:** `edge/non-binding/reference` → `vap-required-labels` (real blueprint
   `edge-binding-reference-kwjtj.json`)
